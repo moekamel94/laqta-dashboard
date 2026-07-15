@@ -87,13 +87,22 @@
   .badge.pending{background:#fff4e5;color:#b5651d}.badge.printing{background:#e7f0ff;color:#2456b5}
   .badge.printed{background:#e9f6ee;color:#1b8a3c}.badge.out_for_delivery{background:#f3e9ff;color:#7a34b5}
   .badge.delivered{background:#e9f6ee;color:#1b8a3c}.badge.cancelled{background:#ffecec;color:#c22}
+  /* payment badge (read-only display; no manual mark-paid — set only by a future PSP) */
+  .badge.pay-unpaid{background:#fff4e5;color:#b5651d}
+  .badge.pay-paid{background:#e9f6ee;color:#1b8a3c}
+  .badge.pay-refunded{background:#eef0f2;color:#5b616b}
   @media(prefers-color-scheme:dark){
     .badge.pending{background:rgba(181,101,29,.22);color:#f0b878}
     .badge.printing{background:rgba(36,86,181,.24);color:#8fb4ff}
     .badge.printed,.badge.delivered{background:rgba(27,138,60,.22);color:#7dd69b}
     .badge.out_for_delivery{background:rgba(122,52,181,.24);color:#c79bef}
     .badge.cancelled{background:rgba(194,34,34,.22);color:#f0a0a0}
+    .badge.pay-unpaid{background:rgba(181,101,29,.22);color:#f0b878}
+    .badge.pay-paid{background:rgba(27,138,60,.22);color:#7dd69b}
+    .badge.pay-refunded{background:rgba(140,146,154,.22);color:#c5c7cc}
   }
+  .ship{display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px;}
+  .ship input{font-size:13px; padding:7px 10px; min-width:140px;}
   .meta{color:var(--muted); font-size:13px; margin-top:6px; line-height:1.7;}
   .photos{display:flex; gap:12px; flex-wrap:wrap; margin:14px 0;}
   .photos img{width:88px; height:88px; object-fit:cover; border-radius:10px; border:1px solid var(--line); display:block;}
@@ -183,6 +192,7 @@ const T = {
    noPhotos:'لا توجد صور مرفقة بهذا الطلب.', print:'🖨 طباعة', status:'الحالة', cancelOrder:'إلغاء الطلب', confirmCancel:'إلغاء هذا الطلب؟',
    win:{d30:'٣٠ يوم', w90:'٩٠ يوم', m12:'١٢ شهر'},
    st:{pending:'قيد الانتظار',printing:'قيد الطباعة',printed:'تمت الطباعة',out_for_delivery:'قيد التوصيل',delivered:'تم التوصيل',cancelled:'ملغي'},
+   pay:{unpaid:'غير مدفوع',paid:'مدفوع',refunded:'مسترجع'}, courier:'شركة الشحن', tracking:'رقم التتبع', saveShip:'حفظ بيانات الشحن',
    months:['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'], locale:'ar-SA', rtl:true },
  en:{ title:'Laqta — Dashboard', signout:'Sign out', lgTitle:'Sign in', lgSub:'Enter your email to get a code.',
    email:'Your email', send:'Send code', code:'6-digit code', enter:'Enter', badCode:'Incorrect code',
@@ -202,6 +212,7 @@ const T = {
    noPhotos:'No photos attached to this order.', print:'🖨 Print', status:'Status', cancelOrder:'Cancel order', confirmCancel:'Cancel this order?',
    win:{d30:'30d', w90:'90d', m12:'12mo'},
    st:{pending:'Pending',printing:'Printing',printed:'Printed',out_for_delivery:'Out for delivery',delivered:'Delivered',cancelled:'Cancelled'},
+   pay:{unpaid:'Unpaid',paid:'Paid',refunded:'Refunded'}, courier:'Courier', tracking:'Tracking #', saveShip:'Save shipment',
    months:['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], locale:'en-US', rtl:false }
 };
 let LANG = localStorage.getItem('lang')||'ar';
@@ -265,7 +276,9 @@ $('signout').onclick=async()=>{ await sb.auth.signOut(); location.reload(); };
 $('refresh').onclick=loadOrders;
 
 async function loadOrders(){
-  const {data,error}=await sb.from('orders').select('*, order_items(*)').order('created_at',{ascending:false});
+  // .limit(500) seatbelt: the CTO panel flagged the unbounded select('*'); a full aggregation
+  // refactor is deferred, but this caps a runaway payload. Newest 500 orders drive the dashboard.
+  const {data,error}=await sb.from('orders').select('*, order_items(*)').order('created_at',{ascending:false}).limit(500);
   if(error){ $('orders').innerHTML=`<div class="empty"><div class="ico">⚠️</div><div class="t">${error.message}</div><div>Make sure your account is an operator.</div></div>`; return; }
   ALL=data||[]; indexCustomers(); rerender();
 }
@@ -421,7 +434,10 @@ function renderOrders(){
     const items=(o.order_items||[]).map(it=>`${it.size_name} · ${it.finish} · ×${it.quantity}`).join('<br>');
     el.innerHTML=`<div class="top"><div><strong>#${o.id.slice(0,8)}</strong>
       <div class="meta">${when}<br>${line}<br>${t().phone}: ${o.contact_phone}<br>${items}<br><strong>${sar(o.total_sar)}</strong>${o.women_only?' · 🚺 '+t().womenOnly:''}${o.is_first_free?' · '+t().firstFree:''}</div></div>
-      <span class="badge ${o.status}">${t().st[o.status]||o.status}</span></div>
+      <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+        <span class="badge ${o.status}">${t().st[o.status]||o.status}</span>
+        <span class="badge pay-${o.payment_status||'unpaid'}">${t().pay[o.payment_status]||t().pay.unpaid}</span>
+      </div></div>
       <div class="photos" data-photos></div><div class="actions" data-actions></div>`;
     box.appendChild(el);
     renderPhotos(o, el.querySelector('[data-photos]'));
@@ -445,6 +461,17 @@ function renderActions(o,c){
   c.appendChild(lbl); c.appendChild(sel);
   if(o.status!=='cancelled'&&o.status!=='delivered'){ const cb=document.createElement('button'); cb.className='cancel'; cb.textContent=t().cancelOrder;
     cb.onclick=async()=>{ if(!confirm(t().confirmCancel))return; cb.disabled=true; const {error}=await sb.rpc('operator_set_status',{p_order:o.id,p_status:'cancelled'}); if(error){alert(error.message);cb.disabled=false;return;} loadOrders(); }; c.appendChild(cb); }
+
+  // Courier + tracking: shown once an order is ready to ship (printed) or already out for delivery,
+  // so the operator can attach a shipment when advancing to out_for_delivery. Calls operator_set_courier.
+  if(o.status==='printed'||o.status==='out_for_delivery'){
+    const ship=document.createElement('div'); ship.className='ship';
+    const cIn=document.createElement('input'); cIn.placeholder=t().courier; cIn.value=o.courier||'';
+    const tIn=document.createElement('input'); tIn.placeholder=t().tracking; tIn.value=o.tracking_number||'';
+    const save=document.createElement('button'); save.textContent=t().saveShip; save.style.cssText='font-size:13px;padding:7px 12px';
+    save.onclick=async()=>{ save.disabled=true; const {error}=await sb.rpc('operator_set_courier',{p_order_id:o.id,p_courier:cIn.value.trim()||null,p_tracking:tIn.value.trim()||null}); if(error){alert(error.message);save.disabled=false;return;} loadOrders(); };
+    ship.appendChild(cIn); ship.appendChild(tIn); ship.appendChild(save); c.appendChild(ship);
+  }
 }
 
 // window toggle
